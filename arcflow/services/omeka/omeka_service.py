@@ -334,6 +334,11 @@ class OmekaService:
 
 
     def create(self, digital_object):
+        # Skip digital objects without components if not using Archon
+        if not self.use_archon and not digital_object.get('tree', {}).get('_resolved', {}).get('children'):
+            self.log.info(f"Skipping digital object without components: {digital_object['uri']}")
+            return None
+
         item_data = self._prepare_item_data(digital_object)
         form_data = []
         digital_object_id = None
@@ -522,6 +527,7 @@ class OmekaService:
         })
         media_list = {media['o:source']: media['o:id'] for media in media_sources}
         primary_media = None
+        missing_files = []
 
         with requests.Session() as session:
             has_children = False
@@ -580,12 +586,15 @@ class OmekaService:
 
                                 if file_version['is_representative']:
                                     primary_media = response.json()['o:id']
+                            else:
+                                missing_files.append(file_path)
+                                self.log.warning(f"Missing media file: {file_path}")
 
                             if not has_children:
                                 has_children = True
 
             # delete media not present in the digital object anymore
-            if has_children:
+            if has_children and not missing_files:
                 if soft_delete:
                     for media in media_list.values():
                         response = session.patch(
