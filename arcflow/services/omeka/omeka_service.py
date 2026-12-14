@@ -334,6 +334,11 @@ class OmekaService:
 
 
     def create(self, digital_object):
+        # Skip digital objects without components if not using Archon
+        if not self.use_archon and not digital_object.get('tree', {}).get('_resolved', {}).get('children'):
+            self.log.info(f"Skipping digital object without components: {digital_object['uri']}")
+            return None
+
         item_data = self._prepare_item_data(digital_object)
         form_data = []
         digital_object_id = None
