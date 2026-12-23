@@ -835,6 +835,8 @@ class ArcFlow:
         object_pattern = r'^/repositories/(?P<repo_id>\d+)/(?P<object_type>resources|digital_objects)/(?P<record_id>\d+)$'
         agent_pattern = r'^/agents/(?P<agent_type>people|corporate_entities|families)/(?P<record_id>\d+)$'
 
+        repos = None
+
         for record in self.get_deleted_records(modified_since):
             object_match = re.match(object_pattern, record)
             agent_match = re.match(agent_pattern, record)
@@ -855,8 +857,21 @@ class ArcFlow:
                     else:
                         self.log.error(f'Symlink {symlink_path} not found. Unable to delete the associated EAD from ArcLight Solr.')
                 elif object_type == 'digital_objects' and scope in ('digital_objects', 'all'):
-                    self.log.info(f'Processing deleted digital object ID {object_id}...')
-                    self.omeka.delete(record)
+                    still_exists = False
+                    if repos is None:
+                        repos = self.client.get('repositories').json()
+
+                    for repo in repos:
+                        object = self.client.get(f'{repo["uri"]}/digital_objects/{object_id}').json()
+                        if 'error' not in object:
+                            still_exists = True
+                            break
+
+                    if still_exists:
+                        self.log.info(f'Skipping deletion for digital object ID {object_id} as it still exists or was transferred...')
+                    else:
+                        self.log.info(f'Processing deleted digital object ID {object_id}...')
+                        self.omeka.delete(record, soft_delete=True)
 
             if agent_match and scope in ('creators', 'all'):
                 agent_type = agent_match.group('agent_type')

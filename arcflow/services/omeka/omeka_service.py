@@ -4,6 +4,7 @@ import yaml
 import mssql_python
 import uuid
 import requests
+import re
 from io import BytesIO, BufferedReader
 from utils.stage_classifications import labels_from_path
 
@@ -516,8 +517,71 @@ class OmekaService:
         })
 
 
+    def read_by_object_id(self, digital_object_uri):
+        """Find an Omeka item by the repository-independent digital object ID."""
+        # Extract the object ID only from a valid ArchivesSpace digital object URI.
+        match = re.fullmatch(
+            r'/repositories/\d+/digital_objects/(\d+)',
+            digital_object_uri,
+        )
+        if not match:
+            raise ValueError(f'Invalid digital object URI: {digital_object_uri}')
+
+        object_id = match.group(1)
+        matches = []
+        page = 1
+
+        # Search every page so duplicate matching identifiers are not overlooked.
+        while True:
+            items = self.get('api/items', params={
+                'property[0][property]': 'dcterms:identifier',
+                'property[0][type]': 'ew',
+                'property[0][text]': f'/digital_objects/{object_id}',
+                'page': page,
+            })
+            if not items:
+                break
+
+            # Confirm that the identifier actually corresponds to an ArchivesSpace URI for the object ID.
+            for item in items:
+                for value in item.get('dcterms:identifier', []):
+                    uri = value.get('@value')
+                    if not isinstance(uri, str):
+                        continue
+                    candidate = re.fullmatch(
+                        r'/repositories/\d+/digital_objects/(\d+)', uri
+                    )
+                    if candidate and candidate.group(1) == object_id:
+                        matches.append((item, uri))
+
+            page += 1
+
+        # Do not choose an item arbitrarily if more than one identifier matches.
+        if len(matches) > 1:
+            raise ValueError(f'Multiple Omeka identifiers match {digital_object_uri}')
+        if not matches:
+            return []
+
+        item, old_uri = matches[0]
+        if old_uri != digital_object_uri:
+            # A different URI is treated as a transfer only if the old one is absent.
+            response = self.asnake_client.get(old_uri)
+            if response.status_code != 404:
+                raise RuntimeError(
+                    f'Cannot confirm transfer from {old_uri}: '
+                    f'HTTP {response.status_code}'
+                )
+
+        return [item]
+
+
     def upsert(self, digital_object, soft_delete=False):
         item = self.read(digital_object['uri'])
+        if not item:
+            # if the item is not found by its URI, try to read it by its record number.
+            # this could happen if the digital object's URI has changed 
+            # for example, if the digital object was transferred to a different repository.
+            item = self.read_by_object_id(digital_object['uri'])
         if not item:
             return self.create(digital_object)
 
